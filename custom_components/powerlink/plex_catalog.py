@@ -70,6 +70,8 @@ class PlexCopyCatalog:
         self.server_id = server_id
         self._cache: OrderedDict[tuple, tuple[float, list[dict]]] = OrderedDict()
         self._semaphore = asyncio.Semaphore(3)
+        self._sections: tuple[float, list[dict]] | None = None
+        self._sections_lock = asyncio.Lock()
 
     async def snapshot_from_plex_queue(self, source: Mapping[str, Any]):
         """Retrieve the *complete* Plex queue even if PMS caps each window.
@@ -148,7 +150,7 @@ class PlexCopyCatalog:
         return from_plex_queue_response(source, container)
 
     async def find_copies(self, entry: Mapping[str, Any]) -> list[dict[str, Any]]:
-        key = (entry.get("kind"), entry.get("title"), entry.get("guid"),
+        key = (entry.get("server_id"), entry.get("kind"), entry.get("title"), entry.get("guid"),
                entry.get("show_guid"), entry.get("season"), entry.get("episode"))
         saved = self._cache.get(key)
         if saved is not None and time.monotonic() - saved[0] < 600:
@@ -160,46 +162,110 @@ class PlexCopyCatalog:
             if saved is not None and time.monotonic() - saved[0] < 600:
                 return list(saved[1])
             copies = await self._lookup(entry)
-            self._cache[key] = (time.monotonic(), copies)
-            self._cache.move_to_end(key)
-            while len(self._cache) > 256:
-                self._cache.popitem(last=False)
+            # A temporary Plex failure or newly added copy must be retryable.
+            if copies:
+                self._cache[key] = (time.monotonic(), copies)
+                self._cache.move_to_end(key)
+                while len(self._cache) > 256:
+                    self._cache.popitem(last=False)
             return list(copies)
 
-    async def _lookup(self, entry: Mapping[str, Any]) -> list[dict[str, Any]]:
-        type_id = 1 if entry.get("kind") == "movie" else 4
-        # PMS supports the title==value exact query on /library/all. The
-        # result is always rechecked by immutable Plex/external identifiers.
-        params = {
-            "type": str(type_id), "title": "=" + entry["title"],
-            "includeGuids": "1", "X-Plex-Container-Size": "100",
-        }
+    async def _catalog_request(self, path: str, params: Mapping | None = None) -> dict:
+        """Bound each optional request and never expose credentials in errors."""
         session = async_get_clientsession(self.hass)
         try:
-            async with asyncio.timeout(12):
+            async with asyncio.timeout(5):
                 async with session.get(
-                    f"{self.base_url}/library/all", params=params,
+                    f"{self.base_url}{path}", params=params,
                     headers={"X-Plex-Token": self.token, "Accept": "application/json"},
+                    allow_redirects=False,
                 ) as response:
                     response.raise_for_status()
-                    body = await response.content.read(1_500_001)
-                    if len(body) > 1_500_000:
-                        return []
+                    body = bytearray()
+                    async for chunk in response.content.iter_chunked(65536):
+                        body.extend(chunk)
+                        if len(body) > 1_500_000:
+                            return {}
                     data = json.loads(body)
-        except Exception:
-            # Best effort: a failed optional Plex lookup must not prevent
-            # using a previously verified copy embedded in the snapshot.
-            # We deliberately don't log response bodies, authentication or
-            # URLs containing sensitive server metadata.
-            return []
-
+        except (ClientError, OSError, TimeoutError, ValueError):
+            return {}
         container = data.get("MediaContainer", {}) if isinstance(data, dict) else {}
-        metadata = container.get("Metadata", [])
+        return container if isinstance(container, dict) else {}
+
+    async def _library_sections(self) -> list[dict]:
+        """Discover section IDs on demand, once per cache lifetime."""
+        async with self._sections_lock:
+            if self._sections and time.monotonic() - self._sections[0] < 600:
+                return self._sections[1]
+            data = await self._catalog_request("/library/sections")
+            rows = data.get("Directory")
+            if not isinstance(rows, list):
+                return []
+            sections = [
+                row for row in rows
+                if isinstance(row, dict)
+                and row.get("type") in ("movie", "show")
+                and str(row.get("key", "")).isascii()
+                and str(row.get("key", "")).isdecimal()
+            ][:32]
+            self._sections = (time.monotonic(), sections)
+            return sections
+
+    async def _lookup(self, entry: Mapping[str, Any]) -> list[dict[str, Any]]:
+        if (self.server_id and entry.get("server_id")
+                and entry["server_id"] != self.server_id):
+            return []
+        kind = entry.get("kind")
+        type_id = 1 if kind == "movie" else 4
+        section_type = "movie" if kind == "movie" else "show"
+        # Plex servers can return zero for title==value, particularly for
+        # episode searches. Query each relevant section using its ordinary
+        # title filter, then verify identity independently of title text.
+        params = {
+            "type": str(type_id), "title": entry["title"],
+            "includeGuids": "1", "X-Plex-Container-Size": "100",
+        }
+        found: list[dict[str, Any]] = []
+        try:
+            async with asyncio.timeout(12):
+                sections = await self._library_sections()
+                for section in sections:
+                    if section["type"] != section_type:
+                        continue
+                    result = await self._catalog_request(
+                        f"/library/sections/{section['key']}/all", params
+                    )
+                    found.extend(self._verified_copies(
+                        entry, result.get("Metadata"), str(section.get("title") or "")
+                    ))
+                # Compatibility fallback for servers that do not expose
+                # section enumeration or return no verified section results.
+                if not found:
+                    for query in (params, {**params, "title": "=" + entry["title"]}):
+                        result = await self._catalog_request("/library/all", query)
+                        found.extend(self._verified_copies(entry, result.get("Metadata")))
+                        if found:
+                            break
+        except TimeoutError:
+            # Keep verified copies from completed sections; never block
+            # existing playable copies because another section was slow.
+            pass
+        unique = {}
+        for copy in found:
+            key = (copy["server_id"], copy["rating_key"], copy["media_index"])
+            unique.setdefault(key, copy)
+        return list(unique.values())
+
+    def _verified_copies(
+        self, entry: Mapping[str, Any], metadata: Any, library_title: str = "",
+    ) -> list[dict[str, Any]]:
         if not isinstance(metadata, list):
             return []
         found = []
         for row in metadata[:100]:
-            if not isinstance(row, dict) or not _identity_matches(entry, row):
+            if (not isinstance(row, dict)
+                    or row.get("type", entry.get("kind")) != entry.get("kind")
+                    or not _identity_matches(entry, row)):
                 continue
             rating = row.get("ratingKey")
             if not rating:
@@ -226,7 +292,7 @@ class PlexCopyCatalog:
                     # (or strong show+episode identity). Carry the verified
                     # source identity forward for copy selection.
                     "guid": str(entry.get("guid") or row.get("guid") or ""),
-                    "library_title": str(row.get("librarySectionTitle") or ""),
+                    "library_title": str(row.get("librarySectionTitle") or library_title),
                     "height": resolution,
                     "bitrate_kbps": max(0, kbps),
                     "video_codec": str(version.get("videoCodec") or ""),

@@ -57,7 +57,7 @@ PowerLink sits between **PowerPlay**, **Home Assistant** and your Plex library. 
 
 | Component | Version |
 | --- | --- |
-| **PowerLink integration (Marketplace / HACS)** | **[1.0.4](https://github.com/The-Power-0/PowerLink/releases/tag/v1.0.4)** — Home Assistant callback threading fixes and approved Wave + Circuit branding |
+| **PowerLink integration (Marketplace / HACS)** | **[1.0.5](https://github.com/The-Power-0/PowerLink/releases/tag/v1.0.5)** — Verified cross-library HD/4K copy discovery and PowerShuffle handoff reliability |
 | **PowerPlay Fire TV app** | **[2.0.0](https://github.com/The-Power-0/PowerPlay/releases/tag/powerplay-v2.0.0)**; existing 1.4.0+ PowerShuffle compatibility remains |
 | **Home Assistant** | 2025.12.0 or later |
 | **Deployment** | Home Assistant Container is supported — no Supervisor add-on store required |
