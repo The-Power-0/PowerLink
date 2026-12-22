@@ -14,6 +14,7 @@ from .http import (
     PowerLinkAppPairView, PowerLinkAppDevicesView, PowerLinkAppHandoffView,
     PowerShuffleStartView, PowerShuffleEventView, PowerShuffleAttachView,
 )
+from .calibration_panel import async_register_calibration
 from .services import async_setup_services
 from .dashboard_ws import async_register as register_dashboard_ws
 
@@ -32,6 +33,7 @@ async def async_setup(hass, config) -> bool:
     hass.http.register_view(PowerShuffleStartView())
     hass.http.register_view(PowerShuffleEventView())
     hass.http.register_view(PowerShuffleAttachView())
+    await async_register_calibration(hass)
     return True
 
 

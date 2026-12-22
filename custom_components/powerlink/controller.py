@@ -20,6 +20,7 @@ from .source_pause import pause_handoff_source
 from .app_pairing import AppPairings
 from .powershuffle import PowerShuffleManager
 from .dashboard_artwork import PowerLinkPosters
+from .calibration_registry import CalibrationRegistry
 
 
 @dataclass
@@ -49,6 +50,7 @@ class PowerLinkController:
         # remote polling is installed on any Fire Stick.
         self._captures: dict[str, PendingCapture] = {}
         self.app_pairings = AppPairings()
+        self.calibration = CalibrationRegistry()
         self.powershuffle = PowerShuffleManager(hass)
         self._lock = asyncio.Lock()
         plex_url, plex_token = data.get("plex_base_url"), data.get("plex_token")
