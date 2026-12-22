@@ -57,7 +57,7 @@ PowerLink sits between **PowerPlay**, **Home Assistant** and your Plex library. 
 
 | Component | Version |
 | --- | --- |
-| **PowerLink integration (Marketplace / HACS)** | **[1.0.5](https://github.com/The-Power-0/PowerLink/releases/tag/v1.0.5)** — Verified cross-library HD/4K copy discovery and PowerShuffle handoff reliability |
+| **PowerLink integration (Marketplace / HACS)** | **[1.1.0](https://github.com/The-Power-0/PowerLink/releases/tag/v1.1.0)** — Local A/V calibration, dashboard placement, cross-library copy discovery and verified handoffs |
 | **PowerPlay Fire TV app** | **[2.0.0](https://github.com/The-Power-0/PowerPlay/releases/tag/powerplay-v2.0.0)**; existing 1.4.0+ PowerShuffle compatibility remains |
 | **Home Assistant** | 2025.12.0 or later |
 | **Deployment** | Home Assistant Container is supported — no Supervisor add-on store required |
@@ -68,7 +68,7 @@ The ordinary PowerLink handoff features also work with earlier compatible PowerP
 
 ## A/V calibration
 
-PowerLink Calibration (planned for 1.1.0) measures the sound and picture at your
+PowerLink Calibration (introduced in 1.1.0) measures the sound and picture at your
 normal viewing position using a phone recording of the PowerPlay timing ruler.
 It runs only when requested on the Home Assistant server, not on the Fire TV.
 
@@ -89,7 +89,7 @@ It runs only when requested on the Home Assistant server, not on the Fire TV.
 5. Select **Send preview to Fire TV**. In a compatible PowerPlay build on that
    paired TV, select **Load PowerLink calibration** on the timing screen. The
    preview delay must still match the recorded baseline. Listen, then use
-   **Save calibration**. Earlier builds can use the displayed delay manually.
+   **Save calibration**. PowerPlay 2.3.2 or later can import the preview; earlier builds can use the displayed delay manually.
 6. Record a second sample at the saved delay and analyze it again to verify.
 
 Positive offsets delay audio further; negative offsets advance it. Standard PCM
