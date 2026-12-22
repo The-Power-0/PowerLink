@@ -66,6 +66,52 @@ The ordinary PowerLink handoff features also work with earlier compatible PowerP
 
 </details>
 
+## A/V calibration
+
+PowerLink Calibration (planned for 1.1.0) measures the sound and picture at your
+normal viewing position using a phone recording of the PowerPlay timing ruler.
+It runs only when requested on the Home Assistant server, not on the Fire TV.
+
+1. On PowerPlay, open **Audio/video synchronization**. Note the displayed delay
+   and whether the player is using Standard PCM or Pro Logic.
+2. Use the normal TV/receiver configuration. Record the entire ruler and audible
+   tones from your usual seat for 15–25 seconds. Standard 60 FPS video is ideal;
+   original 240 FPS Slo-mo is also supported **if the MOV retains actual
+   real-time presentation timestamps and audio**. Save the unedited original in
+   Files; a Photos export may bake in slow-down, which is rejected.
+3. In Home Assistant, open **PowerLink Calibration**, choose the registered room,
+   audio mode, and exact current delay, and select the recording (MOV/MP4, max
+   250 MiB, 45 seconds). Scrub to a clear still and tap the white zero line and
+   the right edge of the green zone, both above the horizontal ruler ticks.
+4. Analyze. PowerLink checks original frame timestamps, matches at least three
+   four-second ruler sweeps to the 800 Hz reference audio, reports jitter and
+   a conservative timing resolution, and calculates the absolute suggested delay.
+5. Select **Send preview to Fire TV**. In a compatible PowerPlay build on that
+   paired TV, select **Load PowerLink calibration** on the timing screen. The
+   preview delay must still match the recorded baseline. Listen, then use
+   **Save calibration**. Earlier builds can use the displayed delay manually.
+6. Record a second sample at the saved delay and analyze it again to verify.
+
+Positive offsets delay audio further; negative offsets advance it. Standard PCM
+and Pro Logic use independent device-local settings already supported by PowerPlay.
+The estimate does not promise perfect synchronization: the reference video is
+60 Hz, the TV may process frames, and a phone may have an unknown recording bias.
+The optional camera-bias field is for a separately calibrated recording device.
+
+**Dashboard placement:** Choose **Add to dashboard**, select an existing editable
+storage dashboard (such as TV Control Beta), and optionally hide the standalone
+sidebar entry. Existing views are retained; the tab is idempotent. You can also
+add a full-width view manually with `type: custom:powerlink-calibration-card`.
+The recovery URL `/powerlink-calibration` stays available even when hidden;
+choose **Show standalone entry** in either view.
+
+**Requirements and privacy:** FFmpeg and FFprobe must be available inside the
+Home Assistant container (no separate container or GPU required). Only an HA
+administrator can upload, analyze, publish, or modify placement. The recording
+is streamed into a temporary file, deleted after analysis, and never sent to a
+cloud service. Proposals are room/mode/pairing-scoped, expire after 30 minutes,
+and do not modify saved player settings without explicit Save on the TV.
+
 ## Installation
 
 **Official catalog approval pending:** PowerLink is available to install now as a custom repository, but is **not yet listed in the shared Marketplace / HACS catalog**. Our submission, [hacs/default PR #13735](https://github.com/hacs/default/pull/13735), is open and awaiting maintainer approval. Once merged, PowerLink will be discoverable by name in the Marketplace catalog; there is no separate Marketplace submission.
