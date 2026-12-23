@@ -10,7 +10,7 @@ from .calibration_http import (
 )
 
 ASSET = "/powerlink-static/calibration.js"
-MODULE_URL = ASSET + "?v=1.1.0"
+MODULE_URL = ASSET + "?v=1.2.0"
 
 
 class SidebarPreference:
@@ -55,3 +55,4 @@ async def async_register_calibration(hass):
     hass.http.register_view(CalibrationAppView())
     hass.http.register_view(CalibrationSidebarView(sidebar))
     sidebar.register()
+

@@ -57,7 +57,7 @@ PowerLink sits between **PowerPlay**, **Home Assistant** and your Plex library. 
 
 | Component | Version |
 | --- | --- |
-| **PowerLink integration (Marketplace / HACS)** | **[1.1.0](https://github.com/The-Power-0/PowerLink/releases/tag/v1.1.0)** — Local A/V calibration, dashboard placement, cross-library copy discovery and verified handoffs |
+| **PowerLink integration (Marketplace / HACS)** | **[1.2.0](https://github.com/The-Power-0/PowerLink/releases/tag/v1.2.0)** — Automatic A/V calibration, dashboard placement and verified handoffs |
 | **PowerPlay Fire TV app** | **[2.0.0](https://github.com/The-Power-0/PowerPlay/releases/tag/powerplay-v2.0.0)**; existing 1.4.0+ PowerShuffle compatibility remains |
 | **Home Assistant** | 2025.12.0 or later |
 | **Deployment** | Home Assistant Container is supported — no Supervisor add-on store required |
@@ -68,29 +68,28 @@ The ordinary PowerLink handoff features also work with earlier compatible PowerP
 
 ## A/V calibration
 
-PowerLink Calibration (introduced in 1.1.0) measures the sound and picture at your
-normal viewing position using a phone recording of the PowerPlay timing ruler.
-It runs only when requested on the Home Assistant server, not on the Fire TV.
+PowerLink Auto Sync 2 (PowerLink 1.2.0 + PowerPlay 2.4.0) automatically measures
+sound and picture at your normal viewing position. It runs only on demand in
+Home Assistant. No ruler taps, frame selection, or browser video decoder required.
 
-1. On PowerPlay, open **Audio/video synchronization**. Note the displayed delay
-   and whether the player is using Standard PCM or Pro Logic.
-2. Use the normal TV/receiver configuration. Record the entire ruler and audible
-   tones from your usual seat for 15–25 seconds. Standard 60 FPS video is ideal;
-   original 240 FPS Slo-mo is also supported **if the MOV retains actual
-   real-time presentation timestamps and audio**. Save the unedited original in
-   Files; a Photos export may bake in slow-down, which is rejected.
-3. In Home Assistant, open **PowerLink Calibration**, choose the registered room,
-   audio mode, and exact current delay, and select the recording (MOV/MP4, max
-   250 MiB, 45 seconds). Scrub to a clear still and tap the white zero line and
-   the right edge of the green zone, both above the horizontal ruler ticks.
-4. Analyze. PowerLink checks original frame timestamps, matches at least three
-   four-second ruler sweeps to the 800 Hz reference audio, reports jitter and
-   a conservative timing resolution, and calculates the absolute suggested delay.
-5. Select **Send preview to Fire TV**. In a compatible PowerPlay build on that
-   paired TV, select **Load PowerLink calibration** on the timing screen. The
-   preview delay must still match the recorded baseline. Listen, then use
-   **Save calibration**. PowerPlay 2.3.2 or later can import the preview; earlier builds can use the displayed delay manually.
-6. Record a second sample at the saved delay and analyze it again to verify.
+1. On PowerPlay, open **Audio/video synchronization**. Choose **Reset to 0** for
+   a fresh calibration, note the audio mode, then select **Record fullscreen**.
+2. Film the complete white outline and audible chirps from your usual seat for
+   15–25 seconds. Standard 60 FPS is recommended; real-time 30/120/240 FPS MOV/MP4
+   (including HEVC) is accepted. Export the unmodified original to Files.
+   Slow-motion playback exports with unverifiable timing are rejected.
+3. In Home Assistant, open **PowerLink Calibration**, choose the paired device,
+   audio mode and preview delay displayed on the TV, then upload the recording
+   (250 MiB / 45 seconds maximum). Select **Analyze recording**.
+4. The detector locates the white outline, uses actual presentation timestamps,
+   independently identifies the irregular pulse signature in picture and audio,
+   rejects outliers and estimates uncertainty from at least five matched events.
+   No adjustment is suggested if already inside the estimated uncertainty.
+5. Select **Send preview to Fire TV**, then **Load PowerLink calibration** on the
+   paired TV. The preview delay must still match the recorded baseline.
+6. **Verify with another recording** before saving. If the remaining offset is
+   inside uncertainty, save the preview on PowerPlay; if it worsens, Back cancels
+   the unsaved change. You can also compare to the saved offset at any time.
 
 Positive offsets delay audio further; negative offsets advance it. Standard PCM
 and Pro Logic use independent device-local settings already supported by PowerPlay.
@@ -501,3 +500,4 @@ PowerLink is distributed under the [GNU General Public License v3](LICENSE). Pow
 [PowerPlay](https://github.com/The-Power-0/PowerPlay) · [Latest PowerLink](https://github.com/The-Power-0/PowerLink/releases/latest) · [Report an issue](https://github.com/The-Power-0/PowerLink/issues)
 
 </div>
+

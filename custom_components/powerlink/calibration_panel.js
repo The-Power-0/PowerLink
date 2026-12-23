@@ -21,9 +21,10 @@ class PowerLinkCalibration extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({mode:"open"});
-    this.points = [];
     this.busy = false;
     this.loaded = false;
+    this.verifying = null;
+    this.previewSent = false;
   }
   $ = id => this.shadowRoot.getElementById(id);
   set hass(value) {
@@ -40,17 +41,14 @@ class PowerLinkCalibration extends HTMLElement {
     if (this._hass) this.hass = this._hass;
   }
   disconnectedCallback() {
+    this.verifying = null;
     this.releaseFile();
     this.loaded = false;
   }
-  releaseFile() {
-    if (this.url) URL.revokeObjectURL(this.url);
-    this.url = null; this.file = null; this.points = []; this.result = null;
-    if (this.$("video")) {
-      this.$("video").removeAttribute("src");
-      this.$("video").load();
-      this.$("preview").hidden = true;
-      this.$("file").value = "";
+  releaseFile(clearInput=true) {
+    this.file = null; this.result = null; this.previewSent = false;
+    if (this.$("file")) {
+      if (clearInput) this.$("file").value = "";
       this.$("result").hidden = true;
       this.sync();
     }
@@ -73,11 +71,7 @@ class PowerLinkCalibration extends HTMLElement {
       button.primary{background:var(--primary-color);color:var(--text-primary-color,#fff);border:0}
       input[type=range]{width:100%}input[type=checkbox]{min-height:auto}
       .actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}
-      .media{position:relative;max-width:100%;width:fit-content;margin:12px auto;line-height:0}
-      video{width:100%;max-height:60vh;display:block;object-fit:contain;background:#000}
-      .tap{position:absolute;inset:0;cursor:crosshair;touch-action:manipulation}
-      .dot{position:absolute;width:18px;height:18px;transform:translate(-50%,-50%);border:2px solid white;border-radius:50%;background:#03a9f4aa;pointer-events:none}
-      .dot.second{background:#32b978aa} .muted{color:var(--secondary-text-color);font-size:14px}
+      .muted{color:var(--secondary-text-color);font-size:14px}
       #status,#placementStatus{white-space:pre-wrap;overflow-wrap:anywhere}.error{color:var(--error-color,#d32f2f)}
       .metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:10px}
       .metric{background:var(--secondary-background-color);border-radius:10px;padding:12px}
@@ -85,27 +79,21 @@ class PowerLinkCalibration extends HTMLElement {
       dialog{max-width:calc(100vw - 28px);width:420px;border:1px solid var(--divider-color);border-radius:14px;background:var(--card-background-color);color:var(--primary-text-color);padding:20px}
       dialog::backdrop{background:#0008}
       </style>
-      <header><ha-menu-button id="menu"></ha-menu-button><h1>PowerLink · A/V Calibration</h1>
+      <header><ha-menu-button id="menu"></ha-menu-button><h1>PowerLink · Auto Sync 2</h1>
         <button id="placement">Add to dashboard</button><button id="sidebar">Hide standalone entry</button><button id="refresh">Refresh devices</button></header>
       <main>
         <section><h2>Record the timing test</h2>
-          <p>On PowerPlay, open Settings → Audio/video synchronization. Use the TV's normal sound mode, sit where you normally watch, and record the whole timing ruler with audible tones for 15–25 seconds.</p>
-          <p class="muted">60 FPS video or original 240 FPS slow-motion footage is supported. Save the unedited original to Files and choose it below. Avoid slow-motion exports, edits, zooming, or moving the phone.</p>
+          <p>On PowerPlay 2.4 or later, open Settings → Audio/video synchronization. Select Reset to 0 for a new calibration, then Record fullscreen. Sit where you normally watch; record the entire white outline and audible chirps for 15–25 seconds.</p>
+          <p class="muted">Standard 60 FPS is recommended; original real-time 30/120/240 FPS and MOV/MP4 (including HEVC) are supported. No ruler points or browser video preview required. Export the unmodified original from Photos to Files; altered slow-motion timelines are rejected rather than guessed.</p>
           <div class="fields">
             <label>Fire TV<select id="device"></select></label>
             <label>Audio mode<select id="mode"><option value="pcm">Standard PCM</option><option value="pro_logic">Pro Logic</option></select></label>
-            <label>Current PowerPlay preview (ms)<input id="current" type="number" min="-1000" max="1000" step="1" value="0"></label>
+            <label>Delay shown on TV (ms) — 0 after Reset<input id="current" type="number" min="-1000" max="1000" step="1" value="0"></label>
           </div>
           <details><summary>Advanced: known camera timing bias</summary><p class="muted">Only enter a separately measured recording bias; leave at zero if unknown. Uncalibrated phones can introduce systematic error.</p><label>Audio recording bias (ms)<input id="bias" type="number" min="-200" max="200" step="0.1" value="0"></label></details>
         </section>
         <section><h2>Upload your recording</h2>
           <label>Original MOV or MP4 · max 250 MiB<input id="file" type="file" accept=".mov,.mp4,.m4v,video/quicktime,video/mp4"></label>
-          <div id="preview" hidden>
-            <p id="prompt">Tap the white 0 ms line, above the horizontal tick marks.</p>
-            <div class="media"><video id="video" playsinline muted preload="metadata"></video><div id="tap" class="tap"></div></div>
-            <label>Find a clear still with both ruler lines visible<input id="seek" type="range" min="0" max="1" step="0.05" value="0"></label>
-            <div class="actions"><button id="reset">Reset ruler points</button></div>
-          </div>
           <div class="actions"><button id="analyze" class="primary" disabled>Analyze recording</button></div>
           <p id="status" role="status" aria-live="polite"></p>
         </section>
@@ -117,7 +105,7 @@ class PowerLinkCalibration extends HTMLElement {
             <div class="metric"><span>Matched pulses</span><strong id="pulses"></strong></div>
           </div><p id="detail"></p>
           <p class="muted">Recording-device bias is not included unless entered above. An iPhone recording and a 60 Hz TV cannot guarantee perfect sync to a millisecond.</p>
-          <div class="actions"><button class="primary" id="publish">Send preview to Fire TV</button><button id="verify">Measure again</button></div>
+          <div class="actions"><button class="primary" id="publish">Send preview to Fire TV</button><button id="verify">Verify with another recording</button></div>
           <p id="published" role="status"></p>
         </section>
       </main>
@@ -128,22 +116,14 @@ class PowerLinkCalibration extends HTMLElement {
         <div class="actions"><button id="add" class="primary">Add tab</button><button id="cancel">Cancel</button></div>
       </dialog>`;
     this.$("file").onchange = () => this.selectFile();
-    this.$("video").onloadedmetadata = () => {
-      const v = this.$("video");
-      this.$("seek").max = String(v.duration || 1);
-      v.currentTime = Math.min(1, v.duration / 2); this.$("seek").value = String(v.currentTime);
-    };
-    this.$("video").onerror = () => this.status("Could not preview this format. Use the original MOV or MP4.", true);
-    this.$("seek").oninput = e => { this.$("video").currentTime = Number(e.target.value); };
-    this.$("tap").onclick = e => this.pick(e);
-    this.$("reset").onclick = () => { this.points=[]; this.invalidate(); this.drawPoints(); };
-    for (const id of ["device","mode","current","bias"]) this.$(id).onchange = () => this.invalidate();
+    for (const id of ["device","mode","current","bias"]) this.$(id).onchange = () => { this.verifying=null; this.invalidate(); };
     this.$("analyze").onclick = () => this.analyze();
     this.$("publish").onclick = () => this.publish();
     this.$("verify").onclick = () => {
+      this.verifying = this.result;
       const target = this.result?.recommended_delay_ms;
       if (target !== undefined) this.$("current").value = String(target);
-      this.releaseFile(); this.status("After applying and saving the suggested delay on PowerPlay, record again and upload it here.");
+      this.releaseFile(); this.status("Load the sent preview on PowerPlay, confirm the delay on screen matches this field, then record again BEFORE saving. Back on the TV cancels unsaved changes.");
     };
     this.$("refresh").onclick = () => this.refresh().catch(e => this.status(e.message,true));
     this.$("sidebar").onclick = () => this.setVisibility(!this.hiddenSidebar).catch(e=>this.status(e.message,true));
@@ -180,63 +160,46 @@ class PowerLinkCalibration extends HTMLElement {
     const value=await this.api("/sidebar",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({hidden})});
     this.hiddenSidebar=value.sidebar_hidden; this.sidebarLabel();
   }
-  invalidate(){this.result=null; this.$("result").hidden=true; this.sync();}
+  invalidate(){this.previewSent=false;this.verificationFailed=false;this.result=null; this.$("result").hidden=true; this.sync();}
   sync() {
-    for (const id of ["file","device","mode","current","bias","seek","reset","refresh"])
+    for (const id of ["file","device","mode","current","bias","refresh"])
       this.$(id).disabled=this.busy;
-    this.$("analyze").disabled=this.busy || !this.file || this.points.length!==2 || !this.$("device").value;
+    this.$("analyze").disabled=this.busy || !this.file || !this.$("device").value;
     const paired=this.devices?.some(d=>d.entity_id===this.$("device").value&&d.paired);
-    this.$("publish").disabled=this.busy || !this.result || !paired;
-    this.$("verify").disabled=this.busy || !this.result;
+    this.$("publish").disabled=this.busy || !this.result || !paired || this.result.within_uncertainty || this.verificationFailed;
+    this.$("verify").disabled=this.busy || !this.result || !this.previewSent;
   }
   selectFile(){
     const file=this.$("file").files[0];
-    // Preserve the chosen file even as the old object URL is released.
-    this.releaseFile();
+    // Reset the previous result while keeping the selected file visible.
+    this.releaseFile(false);
     if(!file) return;
-    if(file.size>(this.maxUpload||250*1024*1024)){this.status("File exceeds 250 MiB. Use a shorter original recording.",true);return;}
-    this.file=file;this.url=URL.createObjectURL(file);this.$("video").src=this.url;
-    this.$("preview").hidden=false;this.status(file.name);this.drawPoints();
-  }
-  pick(event) {
-    if(this.busy || !this.file || this.points.length===2) return;
-    const rect=this.$("video").getBoundingClientRect(), video=this.$("video");
-    if(!video.videoWidth||!rect.width) return;
-    // Map CSS object-fit: contain to the actual video, including portrait
-    // footage and a max-height constrained landscape preview.
-    const scale=Math.min(rect.width/video.videoWidth,rect.height/video.videoHeight);
-    const w=video.videoWidth*scale,h=video.videoHeight*scale;
-    const left=rect.left+(rect.width-w)/2,top=rect.top+(rect.height-h)/2;
-    const x=(event.clientX-left)/w,y=(event.clientY-top)/h;
-    if(x<0||x>1||y<0||y>1)return;
-    if(this.points.length && (x-this.points[0].x<.018 || x-this.points[0].x>.15 || Math.abs(y-this.points[0].y)>.035)){
-      this.status("Select the green zone's right edge, at the same height as zero.",true);return;
-    }
-    this.points.push({x,y,px:100*(event.clientX-rect.left)/rect.width,py:100*(event.clientY-rect.top)/rect.height});
-    this.status("");this.drawPoints();
-  }
-  drawPoints(){
-    this.$("tap").replaceChildren();
-    this.points.forEach((p,i)=>{const dot=document.createElement("span");dot.className="dot"+(i?" second":"");dot.style.left=p.px+"%";dot.style.top=p.py+"%";this.$("tap").append(dot);});
-    this.$("prompt").textContent=this.points.length===0?"Tap the white 0 ms line, above the horizontal tick marks.":this.points.length===1?"Tap the green zone's right edge at the same height.":"Ruler selected. Analyze the recording.";
-    this.sync();
+    if(file.size>(this.maxUpload||250*1024*1024)){this.$("file").value="";this.status("File exceeds 250 MiB. Use a shorter original recording.",true);return;}
+    // The server decodes HEVC/MOV even if Safari or the HA webview cannot.
+    this.file=file;this.status(file.name+" — ready for automatic analysis.");this.sync();
   }
   async analyze(){
     if(this.busy || this.$("analyze").disabled) return;
     if(!this.$("current").reportValidity() || !this.$("bias").reportValidity())return;
-    this.invalidate();this.busy=true;this.sync();this.status("Uploading and analyzing locally. This may take a minute.");
+    this.invalidate();this.busy=true;this.sync();this.status("Uploading. Automatically locating the screen and matching sound and picture pulses locally…");
     try {
-      const [a,b]=this.points;
       const params=new URLSearchParams({device:this.$("device").value,mode:this.$("mode").value,
-        current:this.$("current").value,bias:this.$("bias").value,zero_x:a.x,edge_x:b.x,y:(a.y+b.y)/2});
+        current:this.$("current").value,bias:this.$("bias").value});
       this.result=await this.api("?"+params,{method:"POST",body:this.file,headers:{"Content-Type":"application/octet-stream"}});
       let r=this.result;
       this.$("late").textContent=r.audio_late_ms>=0?r.audio_late_ms+" ms late":(-r.audio_late_ms)+" ms early";
       this.$("target").textContent=signed(r.recommended_delay_ms);
       this.$("uncertainty").textContent="±"+r.uncertainty_ms+" ms";
       this.$("pulses").textContent=String(r.pulses);
-      this.$("detail").textContent=(r.within_uncertainty?"Already within estimated measurement resolution. ":"Preview this correction before saving. ")+
+      this.$("detail").textContent=(r.within_uncertainty?"Already within estimated measurement resolution; keep this delay. ":"Preview this correction before saving. ")+
         "Correction: "+signed(r.correction_ms)+" · Recording: "+r.recording_fps+" FPS · pulse variation: "+r.jitter_ms+" ms.";
+      if(this.verifying){
+        const previous=this.verifying, before=Math.abs(previous.audio_late_ms), after=Math.abs(r.audio_late_ms);
+        if(r.within_uncertainty) this.$("detail").textContent += " Verification passed: save the preview on the TV if it still matches the recorded delay.";
+        else if(after >= before) { this.verificationFailed=true; this.$("detail").textContent += " Verification did not improve timing. Do not save; use Back on the TV to keep the previous saved setting."; }
+        else this.$("detail").textContent += " Verification improved timing but a measurable offset remains. Send the refined preview and verify again.";
+        this.verifying=null;
+      }
       this.$("published").textContent="";this.$("result").hidden=false;this.status("Analysis complete. The recording was deleted from the server.");
     }catch(e){this.status(e.message,true);}finally{this.busy=false;this.sync();}
   }
@@ -245,7 +208,8 @@ class PowerLinkCalibration extends HTMLElement {
     this.busy=true;this.sync();
     try {
       await this.api("/publish",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({result_id:this.result.result_id})});
-      this.$("published").textContent="Preview is available until the measurement expires (30 minutes after analysis). On this Fire TV's synchronization screen, select Load PowerLink calibration, listen, then Save calibration. No saved setting has changed yet.";
+      this.previewSent=true;
+      this.$("published").textContent="Preview available for 30 minutes. On the chosen TV, select Load PowerLink calibration, then record again to verify before saving. Back cancels and preserves the prior setting.";
     }catch(e){this.$("published").textContent=e.message;}finally{this.busy=false;this.sync();}
   }
   async openPlacement(){
@@ -289,4 +253,5 @@ class PowerLinkCalibrationCard extends HTMLElement{
 }
 if(!customElements.get("powerlink-calibration-card"))customElements.define("powerlink-calibration-card",PowerLinkCalibrationCard);
 window.customCards=window.customCards||[];
-if(!window.customCards.some(c=>c.type==="powerlink-calibration-card"))window.customCards.push({type:"powerlink-calibration-card",name:"PowerLink Calibration",description:"Measure PowerPlay A/V sync from an original recording.",preview:false});
+if(!window.customCards.some(c=>c.type==="powerlink-calibration-card"))window.customCards.push({type:"powerlink-calibration-card",name:"PowerLink Calibration",description:"Automatically measure PowerPlay A/V sync from an original recording.",preview:false});
+

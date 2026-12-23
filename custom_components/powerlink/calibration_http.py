@@ -12,6 +12,7 @@ from homeassistant.components.http import HomeAssistantView, KEY_HASS_USER
 from .av_calibration import (
     CalibrationError, MAX_UPLOAD, MODES, Ruler, analyze_recording,
 )
+from .calibration_v2 import analyze_auto
 from .const import DOMAIN
 from .http import _app_identity, _read_bounded_json
 
@@ -35,7 +36,8 @@ def _admin(request):
 async def _analyze(hass, path, ruler, current, bias):
     # Cancellation of a browser request must not free the job lock or remove
     # the temporary input until the executor's bounded decoder has finished.
-    job = hass.async_add_executor_job(analyze_recording, path, ruler, current, bias)
+    job = (hass.async_add_executor_job(analyze_auto, path, current, bias) if ruler is None
+           else hass.async_add_executor_job(analyze_recording, path, ruler, current, bias))
     try:
         return await asyncio.shield(job)
     except asyncio.CancelledError:
@@ -61,6 +63,7 @@ class CalibrationView(HomeAssistantView):
                          "paired": bool(controller.app_pairings.token_digests.get(entity_id))}
                         for entity_id, device in controller.devices.items()],
             "max_upload_bytes": MAX_UPLOAD,
+            "protocol": 2,
             "sidebar_hidden": self.sidebar.hidden,
         }, headers=HEADERS)
 
@@ -76,10 +79,13 @@ class CalibrationView(HomeAssistantView):
             bias = float(request.query.get("bias", "0"))
             if not -1000 <= current <= 1000 or not -200 <= bias <= 200:
                 raise ValueError
-            ruler = Ruler(float(request.query["zero_x"]), float(request.query["edge_x"]),
-                          float(request.query["y"])).validate()
+            # Keep the v1 API available for older dashboards, but v2 needs no points.
+            ruler = None
+            if any(k in request.query for k in ("zero_x", "edge_x", "y")):
+                ruler = Ruler(float(request.query["zero_x"]), float(request.query["edge_x"]),
+                              float(request.query["y"])).validate()
         except (KeyError, ValueError):
-            raise web.HTTPBadRequest(text="Invalid device, audio mode, delay or ruler selection") from None
+            raise web.HTTPBadRequest(text="Invalid device, audio mode or current delay") from None
 
         if request.content_length is not None and request.content_length > MAX_UPLOAD:
             raise web.HTTPRequestEntityTooLarge(max_size=MAX_UPLOAD, actual_size=request.content_length)
@@ -167,3 +173,4 @@ class CalibrationSidebarView(HomeAssistantView):
             raise web.HTTPBadRequest(text="Invalid sidebar visibility")
         await self.sidebar.set_hidden(hidden)
         return web.json_response({"sidebar_hidden": self.sidebar.hidden}, headers=HEADERS)
+
