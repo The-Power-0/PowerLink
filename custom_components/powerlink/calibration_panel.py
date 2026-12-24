@@ -6,11 +6,11 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.helpers.storage import Store
 
 from .calibration_http import (
-    CalibrationView, CalibrationPublishView, CalibrationAppView, CalibrationSidebarView,
+    CalibrationView, CalibrationJobView, CalibrationPublishView, CalibrationAppView, CalibrationSidebarView,
 )
 
 ASSET = "/powerlink-static/calibration.js"
-MODULE_URL = ASSET + "?v=1.2.1"
+MODULE_URL = ASSET + "?v=1.2.2"
 
 
 class SidebarPreference:
@@ -51,6 +51,7 @@ async def async_register_calibration(hass):
     ])
     frontend.add_extra_js_url(hass, MODULE_URL)
     hass.http.register_view(CalibrationView(sidebar))
+    hass.http.register_view(CalibrationJobView())
     hass.http.register_view(CalibrationPublishView())
     hass.http.register_view(CalibrationAppView())
     hass.http.register_view(CalibrationSidebarView(sidebar))

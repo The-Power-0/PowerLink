@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 import shutil
 import tempfile
@@ -17,6 +18,7 @@ from .const import DOMAIN
 from .http import _app_identity, _read_bounded_json
 
 HEADERS = {"Cache-Control": "no-store"}
+_LOGGER = logging.getLogger(__name__)
 
 
 def _controller(request):
@@ -48,6 +50,36 @@ async def _analyze(hass, path, ruler, current, bias):
         raise
 
 
+async def _finish_analysis(hass, registry, job_id, directory, path,
+                           device, mode, pairing, ruler, current, bias):
+    """Own the temporary upload and exclusive lock after the POST returns."""
+    result, error = None, None
+    try:
+        measurement = await _analyze(hass, path, ruler, current, bias)
+        result_id = registry.record(device, mode, pairing, measurement)
+        result = {"result_id": result_id, **measurement.as_dict()}
+    except CalibrationError as exc:
+        error = str(exc)
+    except asyncio.CancelledError:
+        error = "Analysis was interrupted by Home Assistant shutdown."
+        raise
+    except Exception:
+        _LOGGER.exception("PowerLink calibration analysis failed")
+        error = "Unexpected analysis error. See the Home Assistant logs."
+    finally:
+        try:
+            await hass.async_add_executor_job(shutil.rmtree, directory)
+        except asyncio.CancelledError:
+            error = "Analysis was interrupted during cleanup by Home Assistant shutdown."
+            raise
+        except Exception:
+            _LOGGER.exception("Could not remove PowerLink calibration upload")
+            error = "Analysis could not clean up its temporary recording. See the Home Assistant logs."
+        finally:
+            registry.finish_job(job_id, result=result, error=error)
+            registry.lock.release()
+
+
 class CalibrationView(HomeAssistantView):
     url = "/api/powerlink/v1/calibration"
     name = "api:powerlink:calibration"
@@ -64,6 +96,7 @@ class CalibrationView(HomeAssistantView):
                         for entity_id, device in controller.devices.items()],
             "max_upload_bytes": MAX_UPLOAD,
             "protocol": 2,
+            "deferred_analysis": True,
             "sidebar_hidden": self.sidebar.hidden,
         }, headers=HEADERS)
 
@@ -91,34 +124,70 @@ class CalibrationView(HomeAssistantView):
             raise web.HTTPRequestEntityTooLarge(max_size=MAX_UPLOAD, actual_size=request.content_length)
         if registry.lock.locked():
             raise web.HTTPConflict(text="Another calibration is running; try again when it finishes")
-        async with registry.lock:
+        # The upload request initially owns the lock. Deferred analysis
+        # transfers ownership only after the complete upload is on disk.
+        await registry.lock.acquire()
+        directory = None
+        transferred = False
+        try:
             pairing = controller.app_pairings.token_digests.get(device)
             directory = await hass.async_add_executor_job(tempfile.mkdtemp, "", "powerlink-upload-")
             path = Path(directory)/"capture.mov"
+            stream = await hass.async_add_executor_job(path.open, "wb")
+            total = 0
             try:
-                stream = await hass.async_add_executor_job(path.open, "wb")
-                total = 0
-                try:
-                    async with asyncio.timeout(180):
-                        async for chunk in request.content.iter_chunked(256*1024):
-                            total += len(chunk)
-                            if total > MAX_UPLOAD:
-                                raise web.HTTPRequestEntityTooLarge(max_size=MAX_UPLOAD, actual_size=total)
-                            await hass.async_add_executor_job(stream.write, chunk)
-                except TimeoutError:
-                    raise web.HTTPRequestTimeout(text="Upload timed out") from None
-                finally:
-                    await hass.async_add_executor_job(stream.close)
-                if total < 1024:
-                    raise web.HTTPBadRequest(text="Empty or invalid recording")
-                try:
-                    measurement = await _analyze(hass, path, ruler, current, bias)
-                except CalibrationError as err:
-                    raise web.HTTPBadRequest(text=str(err)) from None
-                result_id = registry.record(device, mode, pairing, measurement)
-                return web.json_response({"result_id": result_id, **measurement.as_dict()}, headers=HEADERS)
+                async with asyncio.timeout(180):
+                    async for chunk in request.content.iter_chunked(256*1024):
+                        total += len(chunk)
+                        if total > MAX_UPLOAD:
+                            raise web.HTTPRequestEntityTooLarge(max_size=MAX_UPLOAD, actual_size=total)
+                        await hass.async_add_executor_job(stream.write, chunk)
+            except TimeoutError:
+                raise web.HTTPRequestTimeout(text="Upload timed out") from None
             finally:
-                await hass.async_add_executor_job(shutil.rmtree, directory)
+                await hass.async_add_executor_job(stream.close)
+            if total < 1024:
+                raise web.HTTPBadRequest(text="Empty or invalid recording")
+            if request.query.get("deferred") == "1" and ruler is None:
+                job_id = registry.begin_job(request[KEY_HASS_USER].id)
+                worker = _finish_analysis(hass, registry, job_id, directory, path,
+                                          device, mode, pairing, ruler, current, bias)
+                try:
+                    hass.async_create_task(worker)
+                except Exception:
+                    worker.close()
+                    registry.finish_job(job_id, error="Could not start analysis.")
+                    raise
+                transferred = True
+                return web.json_response({"job_id": job_id, "status": "processing"},
+                                         status=202, headers=HEADERS)
+            # Preserve the original synchronous response for older dashboards.
+            try:
+                measurement = await _analyze(hass, path, ruler, current, bias)
+            except CalibrationError as err:
+                raise web.HTTPBadRequest(text=str(err)) from None
+            result_id = registry.record(device, mode, pairing, measurement)
+            return web.json_response({"result_id": result_id, **measurement.as_dict()}, headers=HEADERS)
+        finally:
+            if not transferred:
+                try:
+                    if directory is not None:
+                        await hass.async_add_executor_job(shutil.rmtree, directory)
+                finally:
+                    registry.lock.release()
+
+
+class CalibrationJobView(HomeAssistantView):
+    url = "/api/powerlink/v1/calibration/jobs/{job_id}"
+    name = "api:powerlink:calibration:job"
+    requires_auth = True
+
+    async def get(self, request, job_id):
+        controller = _admin(request)
+        status = controller.calibration.job_status(job_id, request[KEY_HASS_USER].id)
+        if status is None:
+            raise web.HTTPNotFound(text="Analysis job expired or unavailable")
+        return web.json_response(status, headers=HEADERS)
 
 
 class CalibrationPublishView(HomeAssistantView):

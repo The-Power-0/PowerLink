@@ -16,6 +16,17 @@ av=importlib.import_module(pkg.__name__+".calibration_v2")
 
 
 class SignatureTests(unittest.TestCase):
+    def test_high_frame_rate_decode_budget_is_bounded(self):
+        def video(rate,width=1920,height=1080):
+            return {"width":width,"height":height,"avg_frame_rate":rate,"r_frame_rate":rate}
+        self.assertGreater(av._decode_timeout(video("240/1"),30),
+                           av._decode_timeout(video("60/1"),30))
+        self.assertEqual(av._decode_timeout(video("240/1"),45),av.MAX_VIDEO_DECODE_SECONDS)
+        self.assertEqual(av._decode_timeout(video("30/1",480,320),15),90)
+        self.assertGreater(av._decode_timeout(video("0/0"),30),90)
+        self.assertGreaterEqual(av._decode_threads(),1)
+        self.assertLessEqual(av._decode_threads(),4)
+
     def test_signed_offset_missing_pulses_trim_and_extra_noise(self):
         ref=[t-5 for t in av.REFERENCE if 5<t<23]
         for shift in (-.8,-.075,.137,.91):

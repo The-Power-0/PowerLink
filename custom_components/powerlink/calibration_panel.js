@@ -1,4 +1,4 @@
-/* Shared admin-only calibration panel and Lovelace card. No background polling. */
+/* Shared admin-only calibration panel and Lovelace card. No idle polling. */
 const API = "/api/powerlink/v1/calibration";
 const CARD = "custom:powerlink-calibration-card";
 const VIEW = "powerlink-calibration";
@@ -84,7 +84,7 @@ class PowerLinkCalibration extends HTMLElement {
       <main>
         <section><h2>Record the timing test</h2>
           <p>On PowerPlay 2.4 or later, open Settings → Audio/video synchronization. Select Reset to 0 for a new calibration, then Record fullscreen. Sit where you normally watch; record the entire white outline and audible chirps for 15–25 seconds.</p>
-          <p class="muted">Standard 60 FPS is recommended; original real-time 30/120/240 FPS and MOV/MP4 (including HEVC) are supported. No ruler points or browser video preview required. Brief pauses when the timing test loops are handled automatically. Export the unmodified original from Photos to Files; altered slow-motion timelines are rejected rather than guessed.</p>
+          <p class="muted">Standard 60 FPS is recommended; original real-time 30/120/240 FPS and MOV/MP4 (including HEVC) are supported. No ruler points or browser video preview required. Brief pauses when the timing test loops are handled automatically. Export the unmodified original from Photos to Files; altered slow-motion timelines are rejected rather than guessed. High-FPS analysis runs locally after upload and may take a few minutes.</p>
           <div class="fields">
             <label>Fire TV<select id="device"></select></label>
             <label>Audio mode<select id="mode"><option value="pcm">Standard PCM</option><option value="pro_logic">Pro Logic</option></select></label>
@@ -178,14 +178,37 @@ class PowerLinkCalibration extends HTMLElement {
     // The server decodes HEVC/MOV even if Safari or the HA webview cannot.
     this.file=file;this.status(file.name+" — ready for automatic analysis.");this.sync();
   }
+  async awaitAnalysis(jobId) {
+    const started=Date.now(), deadline=started+10*60*1000;
+    let failures=0;
+    while(Date.now()<deadline){
+      if(this.isConnected===false) throw new Error("Dashboard closed. Analysis will finish on the server.");
+      this.status("Recording uploaded. Analyzing locally… "+Math.floor((Date.now()-started)/1000)+"s elapsed. High-frame-rate recordings may take a few minutes.");
+      let state;
+      try {
+        state=await this.api("/jobs/"+encodeURIComponent(jobId));
+        failures=0;
+      }catch(error){
+        if(++failures>=4) throw error;
+        await new Promise(resolve=>setTimeout(resolve,2000));
+        continue;
+      }
+      if(state.status==="complete"&&state.result) return state.result;
+      if(state.status==="error") throw new Error(state.error||"Recording analysis failed.");
+      if(state.status!=="processing") throw new Error("Unexpected analysis status.");
+      await new Promise(resolve=>setTimeout(resolve,1500));
+    }
+    throw new Error("Stopped waiting for analysis after 10 minutes. The server cleans up completed jobs automatically.");
+  }
   async analyze(){
     if(this.busy || this.$("analyze").disabled) return;
     if(!this.$("current").reportValidity() || !this.$("bias").reportValidity())return;
     this.invalidate();this.busy=true;this.sync();this.status("Uploading. Automatically locating the screen and matching sound and picture pulses locally…");
     try {
       const params=new URLSearchParams({device:this.$("device").value,mode:this.$("mode").value,
-        current:this.$("current").value,bias:this.$("bias").value});
-      this.result=await this.api("?"+params,{method:"POST",body:this.file,headers:{"Content-Type":"application/octet-stream"}});
+        current:this.$("current").value,bias:this.$("bias").value,deferred:"1"});
+      const response=await this.api("?"+params,{method:"POST",body:this.file,headers:{"Content-Type":"application/octet-stream"}});
+      this.result=response.job_id?await this.awaitAnalysis(response.job_id):response;
       let r=this.result;
       this.$("late").textContent=r.audio_late_ms>=0?r.audio_late_ms+" ms late":(-r.audio_late_ms)+" ms early";
       this.$("target").textContent=signed(r.recommended_delay_ms);

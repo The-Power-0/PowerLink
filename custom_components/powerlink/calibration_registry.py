@@ -12,10 +12,45 @@ class CalibrationRegistry:
     def __init__(self):
         self.lock = asyncio.Lock()
         self.results = {}
+        self.jobs = {}
 
     def prune(self):
         now = time.monotonic()
         self.results = {k: row for k, row in self.results.items() if row["expires"] > now}
+        self.jobs = {k: row for k, row in self.jobs.items()
+                     if row["status"] == "processing" or row["expires"] > now}
+
+    def begin_job(self, owner):
+        """Only an authenticated initiating admin may retrieve the job."""
+        self.prune()
+        if len(self.jobs) >= 100:
+            oldest = next((key for key, row in self.jobs.items()
+                           if row["status"] != "processing"), None)
+            if oldest is None:
+                raise CalibrationError("Too many calibration jobs")
+            self.jobs.pop(oldest)
+        job_id = secrets.token_urlsafe(24)
+        self.jobs[job_id] = {"owner": owner, "status": "processing",
+                             "expires": time.monotonic()+TTL}
+        return job_id
+
+    def finish_job(self, job_id, *, result=None, error=None):
+        row = self.jobs.get(job_id)
+        if row is None:
+            return
+        row.update(status="error" if error is not None else "complete",
+                   expires=time.monotonic()+TTL)
+        if error is not None:
+            row["error"] = error
+        else:
+            row["result"] = result
+
+    def job_status(self, job_id, owner):
+        self.prune()
+        row = self.jobs.get(job_id)
+        if row is None or row["owner"] != owner:
+            return None
+        return {key: value for key, value in row.items() if key not in ("owner", "expires")}
 
     def record(self, device, mode, pairing, measurement):
         self.prune()
@@ -47,5 +82,6 @@ class CalibrationRegistry:
             if (row["device"], row["mode"], row["pairing"], row["published"]) == (source, mode, pairing, True):
                 return row["measurement"]
         return None
+
 
 

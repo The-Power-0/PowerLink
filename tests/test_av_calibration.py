@@ -48,6 +48,21 @@ class CalibrationTests(unittest.TestCase):
         counts[67]=800; counts[68]=800
         self.assertEqual(av._refine_zero(counts,100),4)
 
+    def test_deferred_job_is_owner_scoped_and_expires(self):
+        registry=registry_module.CalibrationRegistry()
+        job=registry.begin_job("admin-a")
+        self.assertEqual(registry.job_status(job,"admin-a"),{"status":"processing"})
+        self.assertIsNone(registry.job_status(job,"admin-b"))
+        registry.finish_job(job,result={"result_id":"preview"})
+        self.assertEqual(registry.job_status(job,"admin-a"),
+                         {"status":"complete","result":{"result_id":"preview"}})
+        second=registry.begin_job("admin-a")
+        registry.finish_job(second,error="decode failed")
+        self.assertEqual(registry.job_status(second,"admin-a"),
+                         {"status":"error","error":"decode failed"})
+        with patch.object(registry_module.time,"monotonic",return_value=10**12):
+            self.assertIsNone(registry.job_status(job,"admin-a"))
+
     def test_preview_requires_publish_and_current_room_mode_pairing(self):
         registry=registry_module.CalibrationRegistry()
         controller=types.SimpleNamespace(devices={"living": True,"bedroom": True},
@@ -112,3 +127,4 @@ class RecordingTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+

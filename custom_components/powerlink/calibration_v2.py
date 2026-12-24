@@ -10,6 +10,7 @@ import array
 from bisect import bisect_left
 import json
 import math
+import os
 from pathlib import Path
 import re
 import shutil
@@ -28,6 +29,7 @@ REFERENCE = tuple(i/60 for i in (60, 141, 264, 360, 510, 618, 690, 831, 942, 102
 PULSE = .2
 MIN_MATCH = 5
 MAX_FPS = 300
+MAX_VIDEO_DECODE_SECONDS = 300
 MATCH_TOLERANCE = .080
 MAX_LOOP_PAUSE = 3.0
 MIN_LOOP_FRAGMENT = 3
@@ -35,16 +37,42 @@ MIN_LOOP_FRAGMENT = 3
 MASKS = tuple(bytes(int(i >= threshold) for i in range(256)) for threshold in (170, 125, 90))
 
 
-def _run(args, *, timeout=90, stderr=None):
+def _run(args, *, timeout=90, stderr=None, stage="recording"):
     try:
         return subprocess.run(args, check=True, timeout=timeout, stdout=subprocess.PIPE,
                               stderr=stderr if stderr is not None else subprocess.PIPE)
     except subprocess.TimeoutExpired as exc:
-        raise CalibrationError("Recording analysis timed out. Try a shorter 1080p 60 FPS recording.") from exc
+        raise CalibrationError(f"{stage.capitalize()} decoding exceeded its {timeout}-second limit. Try a shorter unmodified 1080p recording.") from exc
     except OSError as exc:
         raise CalibrationError("Home Assistant could not start FFmpeg/FFprobe.") from exc
     except subprocess.CalledProcessError as exc:
         raise CalibrationError("FFmpeg could not decode this recording. Confirm it plays normally and the container supports its video/audio codecs; try an original 1080p MOV or MP4.") from exc
+
+
+def _decode_threads():
+    """A bounded worker pool rather than the previous single decoder thread."""
+    try:
+        available=len(os.sched_getaffinity(0))
+    except (AttributeError,OSError):
+        available=os.cpu_count() or 1
+    return max(1,min(4,available))
+
+
+def _decode_timeout(video,duration):
+    # Advertised FPS only budgets CPU time; actual frame PTS determine timing.
+    # Unknown metadata receives the high-frame-rate budget, not a guessed FPS.
+    rates=[]
+    for name in ("avg_frame_rate","r_frame_rate"):
+        try:
+            numerator,denominator=video[name].split("/")
+            rate=float(numerator)/float(denominator)
+            if math.isfinite(rate) and rate>0:
+                rates.append(rate)
+        except (KeyError,AttributeError,TypeError,ValueError,ZeroDivisionError):
+            pass
+    rate=min(MAX_FPS,max(rates,default=240))
+    pixels=video["width"]*video["height"]
+    return min(MAX_VIDEO_DECODE_SECONDS,max(90,math.ceil(30+duration*rate*pixels/50_000_000)))
 
 
 def _at(frame, corners, x, y):
@@ -412,7 +440,7 @@ def analyze_auto(path:Path,current_delay_ms:int,camera_bias_ms:float=0):
         raise CalibrationError("FFmpeg and FFprobe must be installed in the Home Assistant container")
     try:
         meta=json.loads(_run(["ffprobe","-v","error","-protocol_whitelist","file,pipe",
-            "-f","mov","-show_entries","format=duration:stream=codec_type,width,height",
+            "-f","mov","-show_entries","format=duration:stream=codec_type,width,height,avg_frame_rate,r_frame_rate",
             "-of","json",str(path)],timeout=20).stdout)
         duration=float(meta["format"]["duration"])
         video=next(s for s in meta["streams"] if s["codec_type"]=="video")
@@ -425,15 +453,17 @@ def analyze_auto(path:Path,current_delay_ms:int,camera_bias_ms:float=0):
         raise CalibrationError("Record 15–25 seconds in real time (maximum 45 seconds).")
     if video["width"]*video["height"]>4096*2160:
         raise CalibrationError("Record at 1080p if possible; at most 4K is supported.")
+    threads=_decode_threads()
+    decode_timeout=_decode_timeout(video,duration)
     prefix=["ffmpeg","-nostdin","-hide_banner","-y","-protocol_whitelist","file,pipe",
-            "-copyts","-start_at_zero","-threads","1","-f","mov","-i",str(path),"-t",str(MAX_SECONDS)]
+            "-copyts","-start_at_zero","-threads",str(threads),"-f","mov","-i",str(path),"-t",str(MAX_SECONDS)]
     with tempfile.TemporaryDirectory(prefix="powerlink-auto-sync-") as folder:
         raw,log=Path(folder)/"frames.gray",Path(folder)/"frames.log"
         with log.open("wb") as err:
-            _run(prefix+["-an","-sn","-dn","-map","0:v:0","-filter_threads","1","-vf",
-                 f"scale={SIZE}:{SIZE}:force_original_aspect_ratio=decrease:flags=area,pad={SIZE}:{SIZE}:(ow-iw)/2:(oh-ih)/2:black,format=gray,showinfo",
+            _run(prefix+["-an","-sn","-dn","-map","0:v:0","-filter_threads",str(min(2,threads)),"-vf",
+                 f"scale={SIZE}:{SIZE}:force_original_aspect_ratio=decrease:flags=area,pad={SIZE}:{SIZE}:(ow-iw)/2:(oh-ih)/2:black,format=gray,showinfo=checksum=0",
                  "-fps_mode","passthrough","-c:v","rawvideo","-threads","1","-fs",
-                 str((MAX_SECONDS*MAX_FPS+2)*FRAME_BYTES),"-f","rawvideo",str(raw)],stderr=err)
+                 str((MAX_SECONDS*MAX_FPS+2)*FRAME_BYTES),"-f","rawvideo",str(raw)],stderr=err,timeout=decode_timeout,stage="video")
         ticks=[float(m.group(1)) for m in re.finditer(
             r"\bn:\s*\d+\s+pts:\s*-?\d+\s+pts_time:([-+\d.eE]+)",log.read_text(errors="replace"))]
         if (len(ticks)<2 or len(ticks)>MAX_SECONDS*MAX_FPS+1 or
@@ -447,7 +477,7 @@ def analyze_auto(path:Path,current_delay_ms:int,camera_bias_ms:float=0):
             visual=visual_events((t,stream.read(FRAME_BYTES)) for t in ticks)
         pcm=_run(prefix+["-loglevel","error","-vn","-sn","-dn","-map","0:a:0",
             "-af","aresample=48000:async=1:first_pts=0","-ac","1","-ar",str(SAMPLE_RATE),
-            "-fs",str((MAX_SECONDS+1)*SAMPLE_RATE*2),"-f","s16le","pipe:1"]).stdout
+            "-fs",str((MAX_SECONDS+1)*SAMPLE_RATE*2),"-f","s16le","pipe:1"],stage="audio").stdout
         samples=array.array("h")
         samples.frombytes(pcm)
         if sys.byteorder!="little": samples.byteswap()
