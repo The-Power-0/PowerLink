@@ -40,6 +40,47 @@ class SignatureTests(unittest.TestCase):
         self.assertEqual(result.correction_ms,0)
         self.assertEqual(result.recommended_delay_ms,55)
 
+    def test_real_capture_cadence_with_restart_pause(self):
+        # Regression from a 30 FPS camera capture: playback restarts about
+        # 320 ms late. Retain only the relative event timestamps, not media.
+        v=[1.25,3.45,5.15,7.83333325,9.23333325,11.55,12.9,
+           14.93333325,16.53333325,19.05,20.85]
+        a=[1.185,3.385,5.08,7.785,9.1825,11.5025,12.8525,
+           14.9025,16.5025,18.9925,20.795]
+        result=av.measure_auto(v,a,30,0)
+        self.assertEqual(result.pulses,11)
+        self.assertAlmostEqual(result.audio_late_ms,-50.8,places=1)
+        self.assertEqual(result.recommended_delay_ms,51)
+        self.assertGreaterEqual(result.uncertainty_ms,49)
+
+    def test_two_distinct_loop_pauses_and_missing_event(self):
+        v=[t-24 for t in av.REFERENCE if t>24]
+        v += [t+6.42 for t in av.REFERENCE]
+        v += [t+37.25 for t in av.REFERENCE if t+37.25<45]
+        a=[t+.12 for i,t in enumerate(v) if i!=9]
+        result=av.measure_auto(v,a,60,0)
+        self.assertEqual(result.pulses,len(v)-1)
+        self.assertEqual(result.recommended_delay_ms,-120)
+
+    def test_loop_with_inconsistent_audio_offset_is_rejected(self):
+        v=[t-20 for t in av.REFERENCE[11:]]
+        v += [t+10.32 for t in av.REFERENCE[:6]]
+        a=[t-.05 if i<5 else t+.15 for i,t in enumerate(v)]
+        with self.assertRaises(av.CalibrationError):
+            av.measure_auto(v,a,60,0)
+
+    def test_arbitrary_midcycle_discontinuity_is_rejected(self):
+        ref=av.REFERENCE[:11]
+        v=[t if i<5 else t+.38 for i,t in enumerate(ref)]
+        with self.assertRaises(av.CalibrationError):
+            av.measure_auto(v,[t+.08 for t in v],60,0)
+
+    def test_excessive_restart_pause_is_rejected(self):
+        v=[t-20 for t in av.REFERENCE[11:]]
+        v += [t+14.5 for t in av.REFERENCE[:6]]
+        with self.assertRaises(av.CalibrationError):
+            av.measure_auto(v,[t+.05 for t in v],60,0)
+
     def test_single_outlier_does_not_override_consistent_measurements(self):
         v=list(av.REFERENCE[:10])
         a=[t+.12+(.06 if i==3 else 0) for i,t in enumerate(v)]

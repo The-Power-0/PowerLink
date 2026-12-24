@@ -84,7 +84,7 @@ class PowerLinkCalibration extends HTMLElement {
       <main>
         <section><h2>Record the timing test</h2>
           <p>On PowerPlay 2.4 or later, open Settings → Audio/video synchronization. Select Reset to 0 for a new calibration, then Record fullscreen. Sit where you normally watch; record the entire white outline and audible chirps for 15–25 seconds.</p>
-          <p class="muted">Standard 60 FPS is recommended; original real-time 30/120/240 FPS and MOV/MP4 (including HEVC) are supported. No ruler points or browser video preview required. Export the unmodified original from Photos to Files; altered slow-motion timelines are rejected rather than guessed.</p>
+          <p class="muted">Standard 60 FPS is recommended; original real-time 30/120/240 FPS and MOV/MP4 (including HEVC) are supported. No ruler points or browser video preview required. Brief pauses when the timing test loops are handled automatically. Export the unmodified original from Photos to Files; altered slow-motion timelines are rejected rather than guessed.</p>
           <div class="fields">
             <label>Fire TV<select id="device"></select></label>
             <label>Audio mode<select id="mode"><option value="pcm">Standard PCM</option><option value="pro_logic">Pro Logic</option></select></label>

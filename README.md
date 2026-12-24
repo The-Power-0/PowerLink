@@ -57,7 +57,7 @@ PowerLink sits between **PowerPlay**, **Home Assistant** and your Plex library. 
 
 | Component | Version |
 | --- | --- |
-| **PowerLink integration (Marketplace / HACS)** | **[1.2.0](https://github.com/The-Power-0/PowerLink/releases/tag/v1.2.0)** — Automatic A/V calibration, dashboard placement and verified handoffs |
+| **PowerLink integration (Marketplace / HACS)** | **[1.2.1](https://github.com/The-Power-0/PowerLink/releases/tag/v1.2.1)** — Automatic A/V calibration, dashboard placement and verified handoffs |
 | **PowerPlay Fire TV app** | **[2.0.0](https://github.com/The-Power-0/PowerPlay/releases/tag/powerplay-v2.0.0)**; existing 1.4.0+ PowerShuffle compatibility remains |
 | **Home Assistant** | 2025.12.0 or later |
 | **Deployment** | Home Assistant Container is supported — no Supervisor add-on store required |
@@ -68,7 +68,7 @@ The ordinary PowerLink handoff features also work with earlier compatible PowerP
 
 ## A/V calibration
 
-PowerLink Auto Sync 2 (PowerLink 1.2.0 + PowerPlay 2.4.0) automatically measures
+PowerLink Auto Sync 2 (PowerLink 1.2.1 + PowerPlay 2.4.0) automatically measures
 sound and picture at your normal viewing position. It runs only on demand in
 Home Assistant. No ruler taps, frame selection, or browser video decoder required.
 
@@ -83,6 +83,7 @@ Home Assistant. No ruler taps, frame selection, or browser video decoder require
    (250 MiB / 45 seconds maximum). Select **Analyze recording**.
 4. The detector locates the white outline, uses actual presentation timestamps,
    independently identifies the irregular pulse signature in picture and audio,
+   handles brief playback restart pauses at reference loop boundaries,
    rejects outliers and estimates uncertainty from at least five matched events.
    No adjustment is suggested if already inside the estimated uncertainty.
 5. Select **Send preview to Fire TV**, then **Load PowerLink calibration** on the

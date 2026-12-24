@@ -7,6 +7,7 @@ use decoded presentation timestamps, never frame index or advertised FPS.
 from __future__ import annotations
 
 import array
+from bisect import bisect_left
 import json
 import math
 from pathlib import Path
@@ -27,6 +28,9 @@ REFERENCE = tuple(i/60 for i in (60, 141, 264, 360, 510, 618, 690, 831, 942, 102
 PULSE = .2
 MIN_MATCH = 5
 MAX_FPS = 300
+MATCH_TOLERANCE = .080
+MAX_LOOP_PAUSE = 3.0
+MIN_LOOP_FRAGMENT = 3
 # Use a lookup table and C-level bytes.translate for binary segmentation.
 MASKS = tuple(bytes(int(i >= threshold) for i in range(256)) for threshold in (170, 125, 90))
 
@@ -185,7 +189,7 @@ def audio_events(samples):
             for a,b in runs if .115 <= (b-a)*step/SAMPLE_RATE <= .31]
 
 
-def _signature(points, label):
+def _signature_fixed(points, label):
     """Match pulse times to absolute phase of the repeating reference.
 
     Each hypothesis proposes one reference index for one observed onset.
@@ -207,7 +211,7 @@ def _signature(points, label):
                 for p in points:
                     target,index=min(ref,key=lambda r:abs(p-phase-r[0]))
                     error=p-phase-target
-                    if abs(error)<=.080:
+                    if abs(error)<=MATCH_TOLERANCE:
                         key=round((target-REFERENCE[index])/PERIOD)*len(REFERENCE)+index
                         if key not in found or abs(error)<abs(found[key][1]):
                             found[key]=(p,error)
@@ -233,6 +237,134 @@ def _signature(points, label):
         if score[0]>=best[0]-1 and phase_diff>.12:
             raise CalibrationError(f"Ambiguous {label} pulse signature. Record a few more seconds.")
     return found
+
+
+def _cycle_candidates(points):
+    """Match fragments of a single reference cycle at their absolute phase.
+
+    A loop seek can insert dead time, so phase is independently estimated
+    within each playback cycle, never by stretching individual intervals.
+    """
+    def match(phase):
+        found={}
+        for obs,p in enumerate(points):
+            i=bisect_left(REFERENCE,p-phase)
+            choices=range(max(0,i-1),min(len(REFERENCE),i+1))
+            index=min(choices,key=lambda j:abs(p-phase-REFERENCE[j]))
+            error=p-phase-REFERENCE[index]
+            if abs(error)<=MATCH_TOLERANCE:
+                old=found.get(index)
+                if old is None or abs(error)<abs(old[1]):
+                    found[index]=(obs,error)
+        return found
+
+    candidates={}
+    for p in points:
+        for expected in REFERENCE:
+            phase=p-expected
+            found=match(phase)
+            if len(found)<MIN_LOOP_FRAGMENT:
+                continue
+            phase+=statistics.median(error for _,error in found.values())
+            found=match(phase)
+            if len(found)<MIN_LOOP_FRAGMENT:
+                continue
+            key=tuple(sorted((index,obs) for index,(obs,_) in found.items()))
+            residual=sum(abs(error) for _,error in found.values())
+            if key not in candidates or residual<candidates[key][2]:
+                candidates[key]=(phase,found,residual)
+    return sorted(candidates.values(),key=lambda c:c[0])
+
+
+def _signature_loop(points,label):
+    """Recognize completed Media3 loops with a bounded restart/seek pause.
+
+    A discontinuity is allowed only at a known end-to-start cycle boundary.
+    Both fragments must independently match their within-cycle cadence.
+    Never permit arbitrary gaps or per-event time warping.
+    """
+    candidates=_cycle_candidates(points)
+    chains={}
+    def follows(a,b):
+        gap=b[0]-a[0]-PERIOD
+        if not -MATCH_TOLERANCE<=gap<=MAX_LOOP_PAUSE:
+            return False
+        before,after=a[1],b[1]
+        # There must be evidence around the seam, and the two fits cannot
+        # reuse any observed event or overlap in time.
+        return (max(before)>=len(REFERENCE)-5 and min(after)<=4
+                and max(obs for obs,_ in before.values())<min(obs for obs,_ in after.values()))
+
+    def record(chain):
+        found={}
+        ids={}
+        for cycle,(_,members,_) in enumerate(chain):
+            for index,(obs,error) in members.items():
+                found[cycle*len(REFERENCE)+index]=(points[obs],error)
+                ids[obs]=index
+        key=tuple(sorted(ids.items()))
+        score=(len(found),-sum(c[2] for c in chain),-len(chain))
+        if key not in chains or score>chains[key][0]:
+            chains[key]=(score,found,ids)
+
+    # At most three playback cycles can intersect a 45-second capture.
+    for i,a in enumerate(candidates):
+        for j in range(i+1,len(candidates)):
+            b=candidates[j]
+            if b[0]-a[0]>PERIOD+MAX_LOOP_PAUSE:
+                break
+            if not follows(a,b):
+                continue
+            record((a,b))
+            for c in candidates[j+1:]:
+                if c[0]-b[0]>PERIOD+MAX_LOOP_PAUSE:
+                    break
+                if follows(b,c):
+                    record((a,b,c))
+    required=max(MIN_MATCH,math.ceil(len(points)*.65))
+    ordered=sorted(chains.values(),key=lambda c:c[0],reverse=True)
+    if not ordered or ordered[0][0][0]<required:
+        raise CalibrationError(f"Could not match {label} pulses across a playback loop. Record the complete white-outline test in real time.")
+    score,found,ids=ordered[0]
+    for other,_,other_ids in ordered[1:]:
+        if other[0]<score[0]-1:
+            break
+        # Similar solutions differing only in which noisy pulses were omitted
+        # are not ambiguous; conflicting pulse identities are.
+        shared=ids.keys() & other_ids.keys()
+        if not shared or any(ids[k]!=other_ids[k] for k in shared):
+            raise CalibrationError(f"Ambiguous {label} loop signature. Record a few more seconds.")
+    return found
+
+
+def _signature(points,label):
+    """Prefer the exact timeline, adding loop-seam recovery only if needed."""
+    points=sorted(points)
+    if any(not math.isfinite(p) for p in points):
+        raise CalibrationError(f"Invalid {label} event timestamps.")
+    if len(points)<MIN_MATCH or len(points)>70:
+        return _signature_fixed(points,label)
+    fixed=None
+    fixed_error=None
+    try:
+        fixed=_signature_fixed(points,label)
+        if len(fixed)>=len(points)-1:
+            return fixed
+    except CalibrationError as exc:
+        fixed_error=exc
+    try:
+        stitched=_signature_loop(points,label)
+    except CalibrationError as exc:
+        if fixed is not None:
+            return fixed
+        # Preserve the useful fixed-pattern error unless the loop matcher
+        # specifically found an ambiguity.
+        if "Ambiguous" in str(exc):
+            raise
+        raise fixed_error from exc
+    if fixed is None or len(stitched)>=len(fixed)+2:
+        return stitched
+    return fixed
 
 
 def measure_auto(visual,audio,fps,current_delay_ms,camera_bias_ms=0):
@@ -264,7 +396,9 @@ def measure_auto(visual,audio,fps,current_delay_ms,camera_bias_ms=0):
         half=len(keep)//2
         if abs(statistics.median(x for _,x in keep[:half])-statistics.median(x for _,x in keep[-half:]))>22:
             raise CalibrationError("Audio/video timing drifts during the recording. Use an unedited real-time original.")
-    uncertainty=math.ceil(1000/60/2+1000/fps/2+5+jitter)
+    # Do not inflate an integer millisecond bound because of sub-microsecond
+    # timestamp/float rounding (e.g. 50.000000000001 ms).
+    uncertainty=math.ceil(round(1000/60/2+1000/fps/2+5+jitter,3))
     correction=0 if abs(center)<=uncertainty else round(-center)
     target=current_delay_ms+correction
     if abs(target)>MAX_DELAY:

@@ -10,7 +10,7 @@ from .calibration_http import (
 )
 
 ASSET = "/powerlink-static/calibration.js"
-MODULE_URL = ASSET + "?v=1.2.0"
+MODULE_URL = ASSET + "?v=1.2.1"
 
 
 class SidebarPreference:
